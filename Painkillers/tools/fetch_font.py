@@ -1,35 +1,34 @@
-"""Скачивает Geist Mono (SIL OFL) в assets/fonts. Нужен доступ к github.com.
+"""Скачивает Geist Mono (SIL OFL) в assets/fonts. Нужен доступ к raw.githubusercontent.com.
 
-Источник — релиз vercel/geist-font. Берём статические TTF Regular/Medium.
+Шрифты уже лежат в assets/fonts; скрипт нужен только чтобы восстановить их, если файлы удалены.
+Источник — репозиторий vercel/geist-font (fonts/GeistMono/ttf).
 """
-import io
 import sys
 import urllib.request
-import zipfile
 from pathlib import Path
 
-URL = "https://github.com/vercel/geist-font/releases/download/1.4.01/Geist-1.4.01.zip"
-WANT = {"GeistMono-Regular.ttf", "GeistMono-Medium.ttf"}
+BASE = "https://raw.githubusercontent.com/vercel/geist-font/main/"
+FILES = {
+    "GeistMono-Regular.ttf": "fonts/GeistMono/ttf/GeistMono-Regular.ttf",
+    "GeistMono-Medium.ttf": "fonts/GeistMono/ttf/GeistMono-Medium.ttf",
+    "OFL.txt": "OFL.txt",
+}
 OUT = Path(__file__).resolve().parents[1] / "assets" / "fonts"
 
 
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(URL, timeout=60) as r:
-        data = r.read()
-    found = set()
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        for name in z.namelist():
-            base = name.rsplit("/", 1)[-1]
-            if base in WANT and "/ttf/" in name.lower() or base in WANT and name.lower().endswith(".ttf"):
-                (OUT / base).write_bytes(z.read(name))
-                found.add(base)
-            if base.upper().startswith("OFL"):
-                (OUT / "OFL.txt").write_bytes(z.read(name))
-    if not found:
-        print("В архиве не нашлись файлы GeistMono-*.ttf — положите шрифт в assets/fonts вручную.")
-        return 1
-    print("Шрифты сохранены:", ", ".join(sorted(found)))
+    for name, path in FILES.items():
+        target = OUT / name
+        if target.exists() and target.stat().st_size > 0:
+            continue
+        try:
+            with urllib.request.urlopen(BASE + path, timeout=60) as r:
+                target.write_bytes(r.read())
+        except Exception as e:  # noqa: BLE001
+            print(f"Не удалось скачать {name}: {e}")
+            return 1
+    print("Шрифты на месте:", ", ".join(sorted(p.name for p in OUT.glob("*.ttf"))))
     return 0
 
 

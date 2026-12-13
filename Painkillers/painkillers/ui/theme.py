@@ -14,6 +14,9 @@ MUTED = "#9a9a9a"
 BORDER = "#4a4a4a"
 LIME = "#e6ff4d"
 CORAL = "#ff8a7a"
+AMBER = "#ffc46b"
+
+TONE_COLORS = {"lime": LIME, "amber": AMBER, "coral": CORAL}
 
 FALLBACK_FAMILIES = ["Cascadia Mono", "Consolas", "Lucida Console", "Courier New"]
 
@@ -25,15 +28,17 @@ def load_fonts() -> str:
     Если шрифта нет или в нём нет кириллицы, используется системный моноширинный.
     """
     fonts_dir = resource_dir() / "assets" / "fonts"
-    geist: str | None = None
+    found: list[str] = []
     if fonts_dir.is_dir():
         for f in sorted(list(fonts_dir.glob("*.ttf")) + list(fonts_dir.glob("*.otf"))):
             fid = QFontDatabase.addApplicationFont(str(f))
             if fid < 0:
                 continue
             for fam in QFontDatabase.applicationFontFamilies(fid):
-                if "geist mono" in fam.lower() and geist is None:
-                    geist = fam
+                if fam.lower().startswith("geist mono") and fam not in found:
+                    found.append(fam)
+    # Предпочитаем семейство ровно «Geist Mono» (Regular), а не «Geist Mono Medium».
+    geist = next((f for f in found if f.lower() == "geist mono"), found[0] if found else None)
     if geist:
         systems = QFontDatabase.writingSystems(geist)
         if QFontDatabase.WritingSystem.Cyrillic in systems:
@@ -89,11 +94,14 @@ QLabel[role="small"] { color: @MUTED@; font-size: 12px; }
 QLabel[role="caps"] { color: @MUTED@; font-size: 11px; }
 QLabel[role="big"] { font-size: 30px; font-weight: 500; }
 QLabel[tone="lime"] { color: @LIME@; }
+QLabel[tone="amber"] { color: @AMBER@; }
 QLabel[tone="coral"] { color: @CORAL@; }
 
 QFrame#card { background: @CARD@; border-radius: 22px; }
 QFrame#metric { background: @CHIP@; border-radius: 18px; }
 QFrame#row { background: @CARD@; border-radius: 20px; }
+QFrame#card[clickable="true"]:hover { background: #232323; }
+QFrame#metric[clickable="true"]:hover { background: #383838; }
 
 QLabel[chip="off"] { background: @CHIP@; color: @TEXT@; }
 QLabel[chip="on"] { background: @LIME@; color: #000000; }
@@ -167,7 +175,7 @@ QToolTip { background: @CARD@; color: @TEXT@; border: 1px solid @BORDER@; paddin
 def build_qss(family: str) -> str:
     tokens = {
         "@FAMILY@": family, "@BG@": BG, "@CARD@": CARD, "@CHIP@": CHIP, "@TEXT@": TEXT,
-        "@MUTED@": MUTED, "@BORDER@": BORDER, "@LIME@": LIME, "@CORAL@": CORAL,
+        "@MUTED@": MUTED, "@BORDER@": BORDER, "@LIME@": LIME, "@CORAL@": CORAL, "@AMBER@": AMBER,
     }
     qss = _QSS
     for k, v in tokens.items():

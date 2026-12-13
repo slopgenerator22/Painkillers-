@@ -1,19 +1,23 @@
 from __future__ import annotations
 
+from collections import deque
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QMenu, QVBoxLayout, QWidget
 
 from ..core import settings_files as sf
+from ..core.pulse import ping_tone, pulse_period
 from .context import AppContext
 from .widgets import (Card, Chip, MetricCard, PillButton, PowerButton, ToggleCard,
-                      make_label)
+                      make_label, set_tone)
 
 
 class HomePage(QWidget):
     def __init__(self, ctx: AppContext):
         super().__init__()
         self.ctx = ctx
+        self._ping_hist: deque[float] = deque(maxlen=40)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
@@ -29,7 +33,7 @@ class HomePage(QWidget):
         # --- большая карточка: кнопка, стратегия, метрики -------------------
         big = Card()
         bl = QHBoxLayout(big)
-        bl.setContentsMargins(24, 18, 20, 18)
+        bl.setContentsMargins(20, 14, 20, 14)
         bl.setSpacing(22)
         self.power = PowerButton()
         self.power.clicked.connect(ctx.toggle_power)
@@ -50,7 +54,7 @@ class HomePage(QWidget):
         mid.addStretch(1)
         bl.addLayout(mid, 1)
 
-        self.m_ping = MetricCard("Пинг средний", "lime")
+        self.m_ping = MetricCard("Пинг средний", "lime", spark=True)
         self.m_err = MetricCard("Ошибки", "coral")
         self.m_err.setToolTip("Открыть журнал")
         self.m_err.clicked.connect(lambda: ctx.go_tab.emit(ctx.TAB_SERVICE))
@@ -92,10 +96,18 @@ class HomePage(QWidget):
         root.addLayout(bottom)
         root.addStretch(1)
 
+        ctx.metrics_changed.connect(self._record_ping)  # раньше refresh: история уже свежая
         for sig in (ctx.status_changed, ctx.settings_changed, ctx.strategies_changed,
                     ctx.metrics_changed, ctx.lock_changed):
             sig.connect(self.refresh)
         self.refresh()
+
+    def _record_ping(self, *_args) -> None:
+        ctx = self.ctx
+        if not ctx.is_active:
+            self._ping_hist.clear()
+        elif ctx.ping is not None:
+            self._ping_hist.append(float(ctx.ping))
 
     # ------------------------------------------------------------------ меню
     def _menu(self) -> QMenu:
@@ -154,6 +166,7 @@ class HomePage(QWidget):
             self.status.set_chip("●  остановлено", "off")
 
         self.power.set_on(active)
+        self.power.set_pulse(active, pulse_period(ctx.ping), ping_tone(ctx.ping))
         self.power.setEnabled(not locked and (bool(ctx.strategies) or active))
         shown = aname if active and aname else ctx.selected
         self.name.setText(shown or "стратегии не найдены")
@@ -168,8 +181,12 @@ class HomePage(QWidget):
             self.note.setText("Положите Painkillers рядом с папкой запрета (general*.bat).")
         self.change.setEnabled(not locked and bool(ctx.strategies))
 
+        tone = ping_tone(ctx.ping) if active else "lime"
         self.m_ping.set_value(f"{ctx.ping:.0f} мс" if active and ctx.ping is not None else "—")
+        set_tone(self.m_ping.value, tone)
+        self.m_ping.set_spark(list(self._ping_hist) if active else [], tone)
         self.m_err.set_value(str(ctx.errors) if active else "0")
+        set_tone(self.m_err.value, "coral" if active and ctx.errors > 0 else "lime")
 
         g = ctx.game
         self.t_game.set_state("вкл" if g.enabled else "выкл", g.enabled,

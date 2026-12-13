@@ -1,9 +1,13 @@
 """Небольшой набор виджетов в стиле макета: пилюли, карточки, чипы."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen,
+                           QRadialGradient)
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton,
                                QVBoxLayout, QWidget)
+
+from . import theme
 
 
 def repolish(w: QWidget) -> None:
@@ -30,22 +34,85 @@ def set_tone(label: QLabel, tone: str | None) -> None:
     repolish(label)
 
 
+# Горизонтальные отступы кнопок по вариантам (как раньше в QSS).
+_PAD = {"nav": 44, "filter": 32, "chip": 28, "chip_on": 28}
+
+
+def _pill_colors(variant: str, checked: bool, enabled: bool, hover: bool):
+    """Возвращает (фон, текст, рамка); None — без заливки/рамки."""
+    T, BLACK = theme.TEXT, "#000000"
+    if variant == "primary":
+        if not enabled:
+            return "#3a3a3a", "#777777", "#3a3a3a"
+        return ("#ffffff" if hover else T), BLACK, T
+    if variant == "lime":
+        if not enabled:
+            return "#3a3a3a", "#777777", "#3a3a3a"
+        return theme.LIME, BLACK, theme.LIME
+    if variant == "danger":
+        if not enabled:
+            return None, "#6b4a44", "#3a2a27"
+        return ("#2a1a17" if hover else None), theme.CORAL, theme.CORAL
+    if variant == "chip":
+        return theme.CHIP, ("#5c5c5c" if not enabled else T), None
+    if variant == "chip_on":
+        return theme.LIME, BLACK, None
+    # outline / nav / filter
+    if checked and variant == "nav":
+        return T, BLACK, T
+    if checked and variant == "filter":
+        return theme.LIME, BLACK, theme.LIME
+    if not enabled:
+        return None, "#5c5c5c", "#2e2e2e"
+    return None, T, (T if hover else theme.BORDER)
+
+
 class PillButton(QPushButton):
-    """Полностью скруглённая кнопка. variant: outline | primary | lime | danger | nav | filter | chip."""
+    """Полностью скруглённая кнопка. variant: outline | primary | lime | danger | nav | filter | chip.
+
+    Рисуется вручную (QPainter), поэтому радиус всегда равен половине высоты
+    и не зависит от того, как Qt применяет QSS к кнопкам.
+    """
 
     def __init__(self, text: str = "", variant: str = "outline", height: int = 42,
                  parent: QWidget | None = None):
         super().__init__(text, parent)
         self.setProperty("variant", variant)
         self.setFixedHeight(height)
-        self.setStyleSheet(f"border-radius: {height // 2}px;")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
 
     def set_variant(self, variant: str) -> None:
         if self.property("variant") != variant:
             self.setProperty("variant", variant)
-            repolish(self)
+            self.update()
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt API)
+        pad = _PAD.get(str(self.property("variant")), 40)
+        return QSize(self.fontMetrics().horizontalAdvance(self.text()) + pad, self.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt API)
+        return self.sizeHint()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt API)
+        variant = str(self.property("variant") or "outline")
+        bg, fg, border = _pill_colors(variant, self.isChecked(), self.isEnabled(),
+                                      self.underMouse())
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        radius = rect.height() / 2
+        p.setBrush(QColor(bg) if bg else Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(border), 1) if border else Qt.PenStyle.NoPen)
+        p.drawRoundedRect(rect, radius, radius)
+        p.setPen(QColor(fg))
+        p.setFont(self.font())
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight,
+                                             max(10, self.width() - 16))
+        p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextSingleLine, text)
+        p.end()
 
 
 class Chip(QLabel):
@@ -78,11 +145,16 @@ class ClickableCard(Card):
     def __init__(self, parent: QWidget | None = None, object_name: str = "card"):
         super().__init__(parent, object_name)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setProperty("clickable", "true")
         self._enabled_click = True
 
     def set_clickable(self, on: bool) -> None:
         self._enabled_click = on
         self.setCursor(Qt.CursorShape.PointingHandCursor if on else Qt.CursorShape.ArrowCursor)
+        value = "true" if on else "false"
+        if self.property("clickable") != value:
+            self.setProperty("clickable", value)
+            repolish(self)
 
     def mouseReleaseEvent(self, ev):  # noqa: N802 (Qt API)
         if (self._enabled_click and ev.button() == Qt.MouseButton.LeftButton
@@ -118,39 +190,216 @@ class ToggleCard(ClickableCard):
             self.subtitle.setText(subtitle)
 
 
+class Sparkline(QWidget):
+    """Мини-график последних значений пинга: линия с мягкой заливкой и точкой на конце."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setFixedHeight(30)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._values: list[float] = []
+        self._tone = "lime"
+
+    def set_data(self, values, tone: str = "lime") -> None:
+        self._values = [float(v) for v in values]
+        self._tone = tone
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt API)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+        vals = self._values
+        if len(vals) < 2:
+            p.setPen(QPen(QColor("#4a4a4a"), 1, Qt.PenStyle.DotLine))
+            p.drawLine(QPointF(1, h - 3), QPointF(w - 1, h - 3))
+            p.end()
+            return
+        color = QColor(theme.TONE_COLORS.get(self._tone, theme.LIME))
+        lo, hi = min(vals), max(vals)
+        span = max(hi - lo, 10.0)  # ровная линия остаётся ровной, шум не раздувается
+        n = len(vals)
+        pts = []
+        for i, v in enumerate(vals):
+            x = 1 + i * (w - 2) / (n - 1)
+            y = (h - 4) - (v - lo) / span * (h - 10)
+            pts.append(QPointF(x, y))
+        line = QPainterPath(pts[0])
+        for pt in pts[1:]:
+            line.lineTo(pt)
+        area = QPainterPath(line)
+        area.lineTo(QPointF(pts[-1].x(), h))
+        area.lineTo(QPointF(pts[0].x(), h))
+        area.closeSubpath()
+        grad = QLinearGradient(0, 0, 0, h)
+        top = QColor(color)
+        top.setAlphaF(0.28)
+        bottom = QColor(color)
+        bottom.setAlphaF(0.0)
+        grad.setColorAt(0.0, top)
+        grad.setColorAt(1.0, bottom)
+        p.fillPath(area, grad)
+        pen = QPen(color, 1.6)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(line)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(color)
+        p.drawEllipse(pts[-1], 2.6, 2.6)
+        p.end()
+
+
 class MetricCard(ClickableCard):
-    def __init__(self, caption: str, tone: str, parent: QWidget | None = None):
+    def __init__(self, caption: str, tone: str, parent: QWidget | None = None,
+                 spark: bool = False):
         super().__init__(parent, "metric")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 16, 20, 16)
+        lay.setContentsMargins(20, 14, 20, 14)
         lay.setSpacing(4)
         self.caption = make_label(caption.upper(), "caps")
         self.value = make_label("—", "big", tone)
         lay.addWidget(self.caption)
         lay.addWidget(self.value)
+        self.spark = Sparkline() if spark else None
+        if self.spark is not None:
+            lay.addWidget(self.spark)
         lay.addStretch(1)
         self.setMinimumWidth(150)
 
     def set_value(self, text: str) -> None:
         self.value.setText(text)
 
+    def set_spark(self, values, tone: str = "lime") -> None:
+        if self.spark is not None:
+            self.spark.set_data(values, tone)
+
 
 class PowerButton(QPushButton):
-    SIZE = 128
+    """Круглая кнопка запуска/остановки с «пульсом».
+
+    Кнопка рисуется вручную, поэтому круг всегда идеально круглый. Когда обход
+    включён, от кнопки расходится кольцо в такт пингу: чем выше пинг, тем медленнее
+    ритм, а цвет кольца и свечения показывает качество (лайм / янтарь / коралл).
+    Вокруг круга оставлено поле для кольца, клик принимается только внутри круга.
+    """
+    SIZE = 140
+    DIAMETER = 100
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__("Выкл.", parent)
         self.setObjectName("power")
         self.setFixedSize(self.SIZE, self.SIZE)
-        self.setStyleSheet(f"border-radius: {self.SIZE // 2}px;")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setProperty("on", "false")
+        self._pulse_on = False
+        self._period = 1.6
+        self._tone = "lime"
+        self._phase = 0.0
+        self._clock = QElapsedTimer()
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)  # ~30 кадров/с
+        self._timer.timeout.connect(self._tick)
 
+    # --- состояние ---------------------------------------------------------
     def set_on(self, on: bool) -> None:
         self.setProperty("on", "true" if on else "false")
         self.setText("Вкл." if on else "Выкл.")
-        repolish(self)
+        self.update()
+
+    def set_pulse(self, active: bool, period: float = 1.6, tone: str = "lime") -> None:
+        """Включает/выключает пульс; period — секунд на один удар, tone — цвет кольца."""
+        self._period = max(0.3, float(period))
+        self._tone = tone
+        if active and not self._pulse_on:
+            self._pulse_on = True
+            self._phase = 0.0
+            self._start_timer()
+        elif not active and self._pulse_on:
+            self._pulse_on = False
+            self._timer.stop()
+        self.update()
+
+    def _start_timer(self) -> None:
+        if self._pulse_on and self.isVisible() and not self._timer.isActive():
+            self._clock.start()
+            self._timer.start()
+
+    def _tick(self) -> None:
+        dt = min(self._clock.restart() / 1000.0, 0.2)  # после паузы не перескакиваем
+        self._phase = (self._phase + dt / self._period) % 1.0
+        self.update()
+
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().showEvent(event)
+        self._start_timer()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().hideEvent(event)
+        self._timer.stop()  # вкладка скрыта — анимация не нужна
+
+    def hitButton(self, pos) -> bool:  # noqa: N802 (Qt API)
+        c = QPointF(self.width() / 2, self.height() / 2)
+        dx, dy = pos.x() - c.x(), pos.y() - c.y()
+        return dx * dx + dy * dy <= (self.DIAMETER / 2) ** 2
+
+    # --- отрисовка ---------------------------------------------------------
+    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt API)
+        on = self.property("on") == "true"
+        enabled = self.isEnabled()
+        if not enabled:
+            bg, fg = "#3a3a3a", "#777777"
+        elif on:
+            bg, fg = theme.LIME, "#000000"
+        else:
+            bg, fg = ("#ffffff" if self.underMouse() else theme.TEXT), "#000000"
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        c = QPointF(self.width() / 2, self.height() / 2)
+        r0 = self.DIAMETER / 2
+        reach = self.SIZE / 2
+
+        radius = r0
+        if self._pulse_on and enabled:
+            t = self._phase
+            beat = (1.0 - t / 0.22) ** 2 if t < 0.22 else 0.0  # резкий «удар», затем покой
+            tone = QColor(theme.TONE_COLORS.get(self._tone, theme.LIME))
+            # свечение
+            glow = QRadialGradient(c, reach)
+            g0 = QColor(tone)
+            g0.setAlphaF(0.10 + 0.22 * beat)
+            g1 = QColor(tone)
+            g1.setAlphaF(0.0)
+            glow.setColorAt(0.0, g0)
+            glow.setColorAt(r0 / reach, g0)
+            glow.setColorAt(1.0, g1)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(glow)
+            p.drawEllipse(c, reach, reach)
+            # расходящееся кольцо
+            ring = QColor(tone)
+            ring.setAlphaF(0.65 * (1.0 - t) ** 2)
+            p.setPen(QPen(ring, 2.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            rr = r0 + t * (reach - r0 - 2)
+            p.drawEllipse(c, rr, rr)
+            radius = r0 * (1.0 + 0.04 * beat)
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(bg))
+        p.drawEllipse(c, radius, radius)
+        font = QFont(self.font())
+        font.setPixelSize(18)
+        p.setFont(font)
+        p.setPen(QColor(fg))
+        p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextSingleLine,
+                   self.text())
+        p.end()
 
 
 # --- диалоги ---------------------------------------------------------------
